@@ -14,11 +14,18 @@ repositories {
 
 kotlin {
     macosArm64()
-    linuxArm64()
-    linuxX64()
-    mingwX64()
 
     targets.withType<KotlinNativeTarget>().configureEach {
+        compilations.getByName("main") {
+            cinterops {
+                val libgit2 by creating {
+                    definitionFile.set(project.file("src/nativeInterop/cinterop/libgit2.def"))
+                    packageName("libgit2")
+
+
+                }
+            }
+        }
         binaries {
             executable {
                 entryPoint = "main"
@@ -31,4 +38,9 @@ kotlin {
             implementation(libs.kotlinxSerializationJson)
         }
     }
+}
+
+tasks.withType<Wrapper> {
+    gradleVersion = "9.3.0"
+    distributionType = Wrapper.DistributionType.BIN
 }

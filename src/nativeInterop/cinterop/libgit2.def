@@ -1,9 +1,17 @@
 package = libgit2
 # Include both the umbrella header and the specific headers defining your objects
-headers = git2.h git2/repository.h git2/types.h
+headers = git2.h git2/repository.h git2/types.h sys/socket.h sys/un.h mach-o/dyld.h
 
 # Broaden the filter so the interop tool completely ingests the git2 subfolder contents
-headerFilter = git2.h git2/**
+headerFilter = git2.h git2/** sys/socket.h sys/un.h mach-o/dyld.h
 
 compilerOpts = -I/opt/homebrew/include -I/opt/homebrew/Cellar/libgit2/1.9.4/include
 linkerOpts = -L/opt/homebrew/lib -lgit2
+
+---
+
+struct my_sockaddr_un {
+    unsigned char sun_len;
+    unsigned char sun_family;
+    char sun_path[104];
+};

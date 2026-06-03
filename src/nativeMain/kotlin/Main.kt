@@ -1,84 +1,100 @@
 @file:OptIn(ExperimentalForeignApi::class)
 
 import kotlinx.cinterop.*
-import libgit2.*
 
+fun main(args: Array<String>) {
+    val argument = args.firstOrNull()
 
-typealias git_repository = cnames.structs.git_repository
-typealias git_index = cnames.structs.git_index
-typealias git_tree = cnames.structs.git_tree
+    // Get actual current working directory to watch via high-level business utility
+    val currentDir = SystemUtils.getCurrentWorkingDirectory()
+    
+    // Resolve project-specific path configurations dynamically
+    val paths = ProjectPaths(currentDir)
+    val repoPath = paths.repoPath
+    val socketPath = paths.socketPath
+    val action = Action.fromString(argument)
 
-@OptIn(ExperimentalForeignApi::class)
-fun main() {
-    git_libgit2_init()
-
-    memScoped {
-        val repoPtr = alloc<CPointerVar<git_repository>>()
-        val repoPath = "/Users/vaclav.benes/.history/lifeline"
-
-        // 1. Initialize a standard Git repository at the target path
-        // The third argument (0) means "Create a standard repo with a .git folder" (1 would mean a bare repo)
-        val initError = git_repository_init(repoPtr.ptr, repoPath, 0u)
-        if (initError < 0) {
-            println("Failed to initialize repository: ${git_error_last()?.pointed?.message?.toKString()}")
-            git_libgit2_shutdown()
-            return
+    when (action) {
+        is Action.Start -> {
+            if (isDaemonRunning(socketPath)) {
+                println("Daemon is already running.")
+            } else {
+                Daemon(currentDir).start()
+            }
         }
-        val repo = repoPtr.value!!
-        println("Initialized empty Git repository at $repoPath")
-
-        // --- Simulated Step: At this point, you would write your custom
-        // --- history files into the `./my_custom_history_repo` folder. ---
-
-        // 2. Open the Repository Index (Staging Area)
-        val indexPtr = alloc<CPointerVar<git_index>>()
-        git_repository_index(indexPtr.ptr, repo)
-        val index = indexPtr.value!!
-
-        // 3. Stage a file from your working directory (e.g., "history.txt")
-        git_index_add_bypath(index, "history.txt")
-        git_index_write(index) // Persist the index changes to disk
-
-        // 4. Write the Index into a Tree object
-        val treeOid = alloc<git_oid>()
-        git_index_write_tree(treeOid.ptr, index)
-
-        val treePtr = alloc<CPointerVar<git_tree>>()
-        git_tree_lookup(treePtr.ptr, repo, treeOid.ptr)
-        val tree = treePtr.value!!
-
-        // 5. Set up Author and Committer Identities
-        val signaturePtr = alloc<CPointerVar<git_signature>>()
-        git_signature_now(signaturePtr.ptr, "History Migrator", "migrator@example.com")
-        val signature = signaturePtr.value!!
-
-        // 6. Create the initial Commit (No parents because it's the first commit)
-        val commitOid = alloc<git_oid>()
-        val commitError = git_commit_create(
-            commitOid.ptr,        // Destination for the new commit ID
-            repo,                  // The repository instance
-            "HEAD",                // Update HEAD to point to this new commit
-            signature,            // Author
-            signature,            // Committer
-            "UTF-8",              // Message encoding
-            "Imported custom history snapshot", // Commit message
-            tree,                 // The file tree we just built
-            0u,                   // Number of parent commits (0 for initial)
-            null                  // Array of parent commits pointer
-        )
-
-        if (commitError == 0) {
-            println("Successfully committed custom history snapshot!")
-        } else {
-            println("Failed to create commit: ${git_error_last()?.pointed?.message?.toKString()}")
+        is Action.InternalDaemon -> {
+            Daemon(currentDir).runForeground()
         }
-
-        // Cleanup Native Resources
-        git_signature_free(signature)
-        git_tree_free(tree)
-        git_index_free(index)
-        git_repository_free(repo)
+        is Action.Stop -> {
+            if (!isDaemonRunning(socketPath)) {
+                println("Daemon is not running.")
+            } else {
+                val res = sendDaemonCommand(socketPath, "stop")
+                println(res ?: "Daemon stop command sent.")
+            }
+        }
+        is Action.Restart -> {
+            if (isDaemonRunning(socketPath)) {
+                sendDaemonCommand(socketPath, "stop")
+                // Wait briefly for daemon to cleanup and shut down
+                SystemUtils.sleep(1)
+            }
+            println("Restarting daemon watching: $currentDir")
+            Daemon(currentDir).start()
+        }
+        is Action.Status -> {
+            SystemUtils.printDaemonStatus(paths.pidFile, "${paths.daemonDir}/daemon.log", isDaemonRunning(socketPath))
+        }
+        is Action.Log -> {
+            val logFilePath = "${paths.daemonDir}/daemon.log"
+            val logFile = platform.posix.fopen(logFilePath, "r")
+            if (logFile != null) {
+                val lineBuffer = ByteArray(1024)
+                lineBuffer.usePinned { pinned ->
+                    while (true) {
+                        val line = platform.posix.fgets(pinned.addressOf(0), 1024, logFile) ?: break
+                        print(line.toKString())
+                    }
+                }
+                platform.posix.fclose(logFile)
+            } else {
+                println("Log file missing.")
+            }
+        }
+        is Action.Delete -> {
+            print("Are you sure you want to delete all history and daemon data at $repoPath? [y/N]: ")
+            val input = readlnOrNull()?.trim()?.lowercase()
+            if (input == "y" || input == "yes") {
+                if (isDaemonRunning(socketPath)) {
+                    println("Stopping daemon...")
+                    sendDaemonCommand(socketPath, "stop")
+                    SystemUtils.sleep(1)
+                }
+                println("Deleting history and data at $repoPath...")
+                platform.posix.system("rm -rf \"$repoPath\"")
+                println("Successfully deleted all history and data.")
+            } else {
+                println("Deletion cancelled.")
+            }
+        }
+        is Action.Commit -> {
+            // Default behavior: start daemon if not exists, and perform repository actions
+            if (!isDaemonRunning(socketPath)) {
+                println("Daemon not running. Starting in background...")
+                Daemon(currentDir).start()
+                // Wait briefly for daemon to initialize
+                SystemUtils.sleep(1)
+            }
+            Repository(repoPath).use { repo ->
+                repo.init()
+                repo.add("history.txt")
+                val commitHash = repo.commit("Imported custom history snapshot", Commiter("History Migrator", "migrator@example.com"))
+                println("Successfully committed: $commitHash")
+            }
+        }
+        is Action.Unknown -> {
+            println("Error: Unrecognized command '${action.command}'")
+            println("Usage: lifeline [start|stop|restart|status|log|delete]")
+        }
     }
-
-    git_libgit2_shutdown()
 }

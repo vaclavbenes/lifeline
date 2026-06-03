@@ -70,7 +70,7 @@ class Daemon(private val watchDir: String, private val isTest: Boolean = false) 
         open("/dev/null", O_RDONLY)
         createDirectories(paths.daemonDir)
 
-        // Write and commit .gitignore if it doesn't exist to ignore build, metadata, and daemon folders in the history repo
+        // Write .gitignore if it doesn't exist to ignore build, metadata, and daemon folders in the history repo
         val gitignorePath = "${paths.repoPath}/.gitignore"
         val gitignoreExists = access(gitignorePath, F_OK) == 0
         if (!gitignoreExists) {
@@ -79,15 +79,6 @@ class Daemon(private val watchDir: String, private val isTest: Boolean = false) 
                 fprintf(fGitignore, "daemon/\n.gradle/\n.idea/\n.kotlin/\nbuild/\n")
                 fclose(fGitignore)
             }
-            try {
-                Repository(paths.repoPath).use { repo ->
-                    repo.init()
-                    repo.add(".gitignore")
-                    repo.commit("Add daemon/ to .gitignore", Commiter("Lifeline Daemon", "daemon@lifeline.me"))
-                }
-            } catch (e: Exception) {
-                // Ignore git setup errors during initial bootstrap
-            }
         }
 
         // Perform initial import if the history repository contains only config/metadata files
@@ -95,8 +86,17 @@ class Daemon(private val watchDir: String, private val isTest: Boolean = false) 
             try {
                 Repository(paths.repoPath).use { repo ->
                     repo.init()
+                    
+                    // Add .gitignore to the index and copy/add other files
+                    repo.add(".gitignore")
+                    
                     val excludeDirs = Config.getExcludeDirs(paths.repoPath)
                     val initialFiles = scanDirectory(watchDir, excludeDirs)
+                    
+                    val msgBuilder = StringBuilder()
+                    msgBuilder.append("Auto-update: ${initialFiles.size + 1} added, 0 modified, 0 deleted\n")
+                    msgBuilder.append("- ADD: .gitignore\n")
+                    
                     if (initialFiles.isNotEmpty()) {
                         log("INFO", "Performing initial import of ${initialFiles.size} existing files...")
                         for ((filePath, _) in initialFiles) {
@@ -106,9 +106,17 @@ class Daemon(private val watchDir: String, private val isTest: Boolean = false) 
                             copyFile(filePath, destPath)
                             repo.add(relativePath)
                         }
-                        repo.commit("Initial import of existing files", Commiter("Lifeline Daemon", "daemon@lifeline.me"))
-                        log("INFO", "Initial import completed.")
+                        for ((filePath, _) in initialFiles) {
+                            val relativePath = filePath.removePrefix(watchDir).trimStart('/')
+                            msgBuilder.append("- ADD: $relativePath\n")
+                        }
                     }
+                    
+                    repo.commit(
+                        msgBuilder.toString().trim(),
+                        Commiter("Lifeline Daemon", "daemon@lifeline.me")
+                    )
+                    log("INFO", "Initial import completed.")
                 }
             } catch (e: Exception) {
                 // Ignore git setup errors during initial bootstrap
@@ -234,7 +242,7 @@ class Daemon(private val watchDir: String, private val isTest: Boolean = false) 
             val addr = alloc<sockaddr_un>()
             addr.sun_len = sizeOf<sockaddr_un>().toUByte()
             addr.sun_family = AF_UNIX.toUByte()
-            
+
             val pathStr = paths.socketPath.cstr
             memcpy(addr.sun_path, pathStr, pathStr.size.toULong())
 
@@ -305,7 +313,7 @@ class Daemon(private val watchDir: String, private val isTest: Boolean = false) 
                 for (change in changes) {
                     val relativePath = change.filePath.removePrefix(watchDir).trimStart('/')
                     val destPath = "${paths.repoPath}/$relativePath"
-                    
+
                     log("DEBUG", "File Change - Type: ${change.type}, File: $relativePath")
                     if (change.type != ChangeType.DELETED) {
                         log("DEBUG", "Copying $relativePath to history snapshot folder")
@@ -324,7 +332,7 @@ class Daemon(private val watchDir: String, private val isTest: Boolean = false) 
 
                 val msgBuilder = StringBuilder()
                 msgBuilder.append("Auto-update: ${added.size} added, ${modified.size} modified, ${deleted.size} deleted\n")
-                
+
                 for (change in added) {
                     val relativePath = change.filePath.removePrefix(watchDir).trimStart('/')
                     msgBuilder.append("- ADD: $relativePath\n")
@@ -339,7 +347,8 @@ class Daemon(private val watchDir: String, private val isTest: Boolean = false) 
                 }
 
                 log("INFO", "Committing changes to Git history...")
-                val commitHash = repo.commit(msgBuilder.toString().trim(), Commiter("Lifeline Daemon", "daemon@lifeline.me"))
+                val commitHash =
+                    repo.commit(msgBuilder.toString().trim(), Commiter("Lifeline Daemon", "daemon@lifeline.me"))
                 log("INFO", "Successfully committed: $commitHash")
             }
         } catch (e: Exception) {
@@ -499,13 +508,13 @@ fun sendDaemonCommand(socketPath: String, command: String): String? {
         val addr = alloc<sockaddr_un>()
         addr.sun_len = sizeOf<sockaddr_un>().toUByte()
         addr.sun_family = AF_UNIX.toUByte()
-        
+
         val pathStr = socketPath.cstr
         memcpy(addr.sun_path, pathStr, pathStr.size.toULong())
 
         if (connect(clientFd, addr.ptr.reinterpret(), sizeOf<sockaddr_un>().convert()) == 0) {
             send(clientFd, command.cstr, command.length.toULong(), 0)
-            
+
             val buffer = ByteArray(257) // 1 extra byte for null terminator
             val bytesRead = recv(clientFd, buffer.refTo(0), 256uL, 0)
             if (bytesRead > 0) {

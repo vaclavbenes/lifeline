@@ -9,7 +9,6 @@ import com.github.ajalt.mordant.rendering.TextStyles.bold
 import com.github.ajalt.mordant.table.Borders
 import com.github.ajalt.mordant.table.table
 import com.github.ajalt.mordant.widgets.Panel
-import com.github.ajalt.mordant.widgets.Text as MordantText
 import com.jakewharton.mosaic.layout.onKeyEvent
 import com.jakewharton.mosaic.modifier.Modifier
 import com.jakewharton.mosaic.runMosaicBlocking
@@ -24,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
 import platform.posix.*
+import com.github.ajalt.mordant.widgets.Text as MordantText
 
 class SelectorUi(
     private val commits: List<CommitInfo>,
@@ -93,106 +93,31 @@ class SelectorUi(
                 val leftWidth = (maxContentLength + 5).coerceIn(22, (cols / 3).coerceAtLeast(22))
                 val rightWidth = cols - leftWidth
 
-                // Formatting revision list items
-                fun formatLeftLine(index: Int, commit: CommitInfo, isSelected: Boolean): String {
-                    val highlightPrefix = if (isSelected) {
-                        if (focusLeft) (cyan + bold)(" > ") else (gray + bold)(" > ")
-                    } else {
-                        "   "
-                    }
-                    val hashStyle = if (isSelected) {
-                        if (focusLeft) (cyan + bold) else gray
-                    } else {
-                        yellow
-                    }
-
-                    val shortHash = commit.hash.take(7)
-                    val messageLine = commit.message.substringBefore('\n')
-                    val authorInfo = commit.authorName
-
-                    val content = config.leftPanelFormat
-                        .replace("{hash}", shortHash)
-                        .replace("{message}", messageLine)
-                        .replace("{author}", authorInfo)
-
-                    val targetPadding = if (useSideBySide) leftWidth - 2 else cols - 2
-                    val maxContentLen = targetPadding - 3
-                    val truncatedContent = if (content.length > maxContentLen) {
-                        content.take(maxContentLen - 3) + "..."
-                    } else {
-                        content
-                    }
-                    val ansiLine = "$highlightPrefix${hashStyle(truncatedContent)}"
-                    return SystemUtils.padAnsiString(ansiLine, targetPadding)
-                }
-
                 val layoutTable = if (useSideBySide) {
                     val contentHeight = (usableHeight - 2).coerceAtLeast(3)
-                    val listStart = (activeIndex - contentHeight / 2)
-                        .coerceAtLeast(0)
-                        .coerceAtMost(maximumValue = (commits.size - contentHeight).coerceAtLeast(0))
-
-                    val visibleCommitsIndices = listStart until (listStart + contentHeight).coerceAtMost(commits.size)
-                    val visibleCommits = visibleCommitsIndices.map { index ->
-                        val isSelected = index == activeIndex
-                        val commit = commits[index]
-                        formatLeftLine(index, commit, isSelected)
-                    }
-                    val paddedCommits = visibleCommits + List((contentHeight - visibleCommits.size).coerceAtLeast(0)) {
-                        " ".repeat(leftWidth - 2)
-                    }
-
-                    val leftTitle = if (focusLeft) (cyan + bold)("History Revisions") else bold("History Revisions")
-                    val leftPanel = Panel(
-                        content = MordantText(paddedCommits.joinToString("\n")),
-                        title = MordantText(leftTitle),
-                        borderType = BorderType.ROUNDED
+                    val leftPanel = createHistoryPanel(
+                        commits = commits,
+                        activeIndex = activeIndex,
+                        contentHeight = contentHeight,
+                        leftWidth = leftWidth,
+                        focusLeft = focusLeft,
+                        useSideBySide = true,
+                        cols = cols
                     )
 
-                    val (beforeLines, afterLines) = splitUnifiedDiff(currentDiffText)
-
-                    val maxScrollOffset = if (sideBySide) {
-                        (beforeLines.size - contentHeight).coerceAtLeast(0)
-                    } else {
-                        (currentDiffText.lines().size - contentHeight).coerceAtLeast(0)
-                    }
-
-                    if (diffScrollOffset > maxScrollOffset) {
-                        diffScrollOffset = maxScrollOffset
+                    val maxScroll = calculateMaxScrollOffset(currentDiffText, contentHeight, sideBySide)
+                    if (diffScrollOffset > maxScroll) {
+                        diffScrollOffset = maxScroll
                     }
 
                     if (sideBySide) {
-                        val middleWidth = rightWidth / 2
-                        val exactRightWidth = rightWidth - middleWidth
-
-                        val visibleBefore = beforeLines.drop(diffScrollOffset).take(contentHeight).map {
-                            formatDiffLine(it, middleWidth - 2)
-                        }
-                        val visibleAfter = afterLines.drop(diffScrollOffset).take(contentHeight).map {
-                            formatDiffLine(it, exactRightWidth - 2)
-                        }
-
-                        val paddedBefore = visibleBefore + List((contentHeight - visibleBefore.size).coerceAtLeast(0)) {
-                            formatDiffLine(DiffLine("", "", DiffLineType.BLANK), middleWidth - 2)
-                        }
-                        val paddedAfter = visibleAfter + List((contentHeight - visibleAfter.size).coerceAtLeast(0)) {
-                            formatDiffLine(DiffLine("", "", DiffLineType.BLANK), exactRightWidth - 2)
-                        }
-
-                        val beforeTitle = if (!focusLeft) (cyan + bold)("Before (Repository)") else red("Before (Repository)")
-                        val afterTitle = if (!focusLeft) (cyan + bold)("After (Local Changes)") else green("After (Local Changes)")
-
-                        val middlePanel = Panel(
-                            content = MordantText(paddedBefore.joinToString("\n")),
-                            title = MordantText(beforeTitle),
-                            borderType = BorderType.ROUNDED
+                        val (middlePanel, rightPanel) = createSideBySideDiffPanels(
+                            diffText = currentDiffText,
+                            diffScrollOffset = diffScrollOffset,
+                            contentHeight = contentHeight,
+                            totalWidth = rightWidth,
+                            focusLeft = focusLeft
                         )
-                        val rightPanel = Panel(
-                            content = MordantText(paddedAfter.joinToString("\n")),
-                            title = MordantText(afterTitle),
-                            borderType = BorderType.ROUNDED
-                        )
-
                         table {
                             cellBorders = Borders.NONE
                             body {
@@ -200,20 +125,13 @@ class SelectorUi(
                             }
                         }
                     } else {
-                        val visibleDiff = currentDiffText.lines().drop(diffScrollOffset).take(contentHeight).map {
-                            formatUnifiedLine(it, rightWidth - 2)
-                        }
-                        val paddedDiff = visibleDiff + List((contentHeight - visibleDiff.size).coerceAtLeast(0)) {
-                            " ".repeat(rightWidth - 2)
-                        }
-
-                        val unifiedTitle = if (!focusLeft) (cyan + bold)("Diff (Unified)") else cyan("Diff (Unified)")
-                        val rightPanel = Panel(
-                            content = MordantText(paddedDiff.joinToString("\n")),
-                            title = MordantText(unifiedTitle),
-                            borderType = BorderType.ROUNDED
+                        val rightPanel = createUnifiedDiffPanel(
+                            diffText = currentDiffText,
+                            diffScrollOffset = diffScrollOffset,
+                            contentHeight = contentHeight,
+                            width = rightWidth,
+                            focusLeft = focusLeft
                         )
-
                         table {
                             cellBorders = Borders.NONE
                             body {
@@ -229,71 +147,29 @@ class SelectorUi(
                     val listContentHeight = listHeight - 2
                     val diffContentHeight = diffPaneHeight - 2
 
-                    val listStart = (activeIndex - listContentHeight / 2)
-                        .coerceAtLeast(0)
-                        .coerceAtMost(maximumValue = (commits.size - listContentHeight).coerceAtLeast(0))
-
-                    val visibleCommitsIndices = listStart until (listStart + listContentHeight).coerceAtMost(commits.size)
-                    val visibleCommits = visibleCommitsIndices.map { index ->
-                        val isSelected = index == activeIndex
-                        val commit = commits[index]
-                        formatLeftLine(index, commit, isSelected)
-                    }
-                    val paddedCommits = visibleCommits + List((listContentHeight - visibleCommits.size).coerceAtLeast(0)) {
-                        " ".repeat(cols - 2)
-                    }
-
-                    val leftTitle = if (focusLeft) (cyan + bold)("History Revisions") else bold("History Revisions")
-                    val leftPanel = Panel(
-                        content = MordantText(paddedCommits.joinToString("\n")),
-                        title = MordantText(leftTitle),
-                        borderType = BorderType.ROUNDED
+                    val leftPanel = createHistoryPanel(
+                        commits = commits,
+                        activeIndex = activeIndex,
+                        contentHeight = listContentHeight,
+                        leftWidth = leftWidth,
+                        focusLeft = focusLeft,
+                        useSideBySide = false,
+                        cols = cols
                     )
 
-                    val (beforeLines, afterLines) = splitUnifiedDiff(currentDiffText)
-
-                    val maxScrollOffset = if (sideBySide) {
-                        (beforeLines.size - diffContentHeight).coerceAtLeast(0)
-                    } else {
-                        (currentDiffText.lines().size - diffContentHeight).coerceAtLeast(0)
-                    }
-
-                    if (diffScrollOffset > maxScrollOffset) {
-                        diffScrollOffset = maxScrollOffset
+                    val maxScroll = calculateMaxScrollOffset(currentDiffText, diffContentHeight, sideBySide)
+                    if (diffScrollOffset > maxScroll) {
+                        diffScrollOffset = maxScroll
                     }
 
                     val diffPanel = if (sideBySide) {
-                        val middleWidth = cols / 2
-                        val exactRightWidth = cols - middleWidth
-
-                        val visibleBefore = beforeLines.drop(diffScrollOffset).take(diffContentHeight).map {
-                            formatDiffLine(it, middleWidth - 2)
-                        }
-                        val visibleAfter = afterLines.drop(diffScrollOffset).take(diffContentHeight).map {
-                            formatDiffLine(it, exactRightWidth - 2)
-                        }
-
-                        val paddedBefore = visibleBefore + List((diffContentHeight - visibleBefore.size).coerceAtLeast(0)) {
-                            formatDiffLine(DiffLine("", "", DiffLineType.BLANK), middleWidth - 2)
-                        }
-                        val paddedAfter = visibleAfter + List((diffContentHeight - visibleAfter.size).coerceAtLeast(0)) {
-                            formatDiffLine(DiffLine("", "", DiffLineType.BLANK), exactRightWidth - 2)
-                        }
-
-                        val beforeTitle = if (!focusLeft) (cyan + bold)("Before (Repository)") else red("Before (Repository)")
-                        val afterTitle = if (!focusLeft) (cyan + bold)("After (Local Changes)") else green("After (Local Changes)")
-
-                        val middlePanel = Panel(
-                            content = MordantText(paddedBefore.joinToString("\n")),
-                            title = MordantText(beforeTitle),
-                            borderType = BorderType.ROUNDED
+                        val (middlePanel, rightPanel) = createSideBySideDiffPanels(
+                            diffText = currentDiffText,
+                            diffScrollOffset = diffScrollOffset,
+                            contentHeight = diffContentHeight,
+                            totalWidth = cols,
+                            focusLeft = focusLeft
                         )
-                        val rightPanel = Panel(
-                            content = MordantText(paddedAfter.joinToString("\n")),
-                            title = MordantText(afterTitle),
-                            borderType = BorderType.ROUNDED
-                        )
-
                         table {
                             cellBorders = Borders.NONE
                             body {
@@ -301,18 +177,12 @@ class SelectorUi(
                             }
                         }
                     } else {
-                        val visibleDiff = currentDiffText.lines().drop(diffScrollOffset).take(diffContentHeight).map {
-                            formatUnifiedLine(it, cols - 2)
-                        }
-                        val paddedDiff = visibleDiff + List((diffContentHeight - visibleDiff.size).coerceAtLeast(0)) {
-                            " ".repeat(cols - 2)
-                        }
-
-                        val unifiedTitle = if (!focusLeft) (cyan + bold)("Diff (Unified)") else cyan("Diff (Unified)")
-                        Panel(
-                            content = MordantText(paddedDiff.joinToString("\n")),
-                            title = MordantText(unifiedTitle),
-                            borderType = BorderType.ROUNDED
+                        createUnifiedDiffPanel(
+                            diffText = currentDiffText,
+                            diffScrollOffset = diffScrollOffset,
+                            contentHeight = diffContentHeight,
+                            width = cols,
+                            focusLeft = focusLeft
                         )
                     }
 
@@ -325,13 +195,12 @@ class SelectorUi(
                     }
                 }
 
-                val contentHeightForScroll = if (useSideBySide) (usableHeight - 2).coerceAtLeast(3) else (usableHeight - 6 - 2).coerceAtLeast(3)
-                val (beforeLines, _) = splitUnifiedDiff(currentDiffText)
-                val maxScrollOffset = if (sideBySide) {
-                    (beforeLines.size - contentHeightForScroll).coerceAtLeast(0)
+                val contentHeightForScroll = if (useSideBySide) {
+                    (usableHeight - 2).coerceAtLeast(3)
                 } else {
-                    (currentDiffText.lines().size - contentHeightForScroll).coerceAtLeast(0)
+                    ((usableHeight - 6).coerceAtLeast(5) - 2)
                 }
+                val maxScrollOffset = calculateMaxScrollOffset(currentDiffText, contentHeightForScroll, sideBySide)
 
                 Column(
                     modifier = Modifier.onKeyEvent { event ->
@@ -380,6 +249,151 @@ class SelectorUi(
         }
 
         return if (confirmed && !cancelled) commits.getOrNull(selectedIndex) else null
+    }
+
+    private fun formatLeftLine(
+        commit: CommitInfo,
+        isSelected: Boolean,
+        focusLeft: Boolean,
+        targetPadding: Int
+    ): String {
+        val highlightPrefix = if (isSelected) {
+            if (focusLeft) (cyan + bold)(" > ") else (gray + bold)(" > ")
+        } else {
+            "   "
+        }
+        val hashStyle = if (isSelected) {
+            if (focusLeft) (cyan + bold) else gray
+        } else {
+            yellow
+        }
+
+        val shortHash = commit.hash.take(7)
+        val messageLine = commit.message.substringBefore('\n')
+        val authorInfo = commit.authorName
+
+        val content = config.leftPanelFormat
+            .replace("{hash}", shortHash)
+            .replace("{message}", messageLine)
+            .replace("{author}", authorInfo)
+
+        val maxContentLen = targetPadding - 3
+        val truncatedContent = if (content.length > maxContentLen) {
+            content.take(maxContentLen - 3) + "..."
+        } else {
+            content
+        }
+        val ansiLine = "$highlightPrefix${hashStyle(truncatedContent)}"
+        return SystemUtils.padAnsiString(ansiLine, targetPadding)
+    }
+
+    private fun createHistoryPanel(
+        commits: List<CommitInfo>,
+        activeIndex: Int,
+        contentHeight: Int,
+        leftWidth: Int,
+        focusLeft: Boolean,
+        useSideBySide: Boolean,
+        cols: Int
+    ): Panel {
+        val listStart = (activeIndex - contentHeight / 2)
+            .coerceAtLeast(0)
+            .coerceAtMost((commits.size - contentHeight).coerceAtLeast(0))
+
+        val visibleCommitsIndices = listStart until (listStart + contentHeight).coerceAtMost(commits.size)
+        val targetPadding = if (useSideBySide) leftWidth - 2 else cols - 2
+
+        val visibleCommits = visibleCommitsIndices.map { index ->
+            val isSelected = index == activeIndex
+            val commit = commits[index]
+            formatLeftLine(commit, isSelected, focusLeft, targetPadding)
+        }
+        val paddedCommits = visibleCommits + List((contentHeight - visibleCommits.size).coerceAtLeast(0)) {
+            " ".repeat(targetPadding)
+        }
+
+        val leftTitle = if (focusLeft) (cyan + bold)("History Revisions") else bold("History Revisions")
+        return Panel(
+            content = MordantText(paddedCommits.joinToString("\n")),
+            title = MordantText(leftTitle),
+            borderType = BorderType.ROUNDED
+        )
+    }
+
+    private fun calculateMaxScrollOffset(
+        diffText: String,
+        contentHeight: Int,
+        sideBySide: Boolean
+    ): Int {
+        return if (sideBySide) {
+            val (beforeLines, _) = splitUnifiedDiff(diffText)
+            (beforeLines.size - contentHeight).coerceAtLeast(0)
+        } else {
+            (diffText.lines().size - contentHeight).coerceAtLeast(0)
+        }
+    }
+
+    private fun createSideBySideDiffPanels(
+        diffText: String,
+        diffScrollOffset: Int,
+        contentHeight: Int,
+        totalWidth: Int,
+        focusLeft: Boolean
+    ): Pair<Panel, Panel> {
+        val (beforeLines, afterLines) = splitUnifiedDiff(diffText)
+        val middleWidth = totalWidth / 2
+        val exactRightWidth = totalWidth - middleWidth
+
+        val visibleBefore = beforeLines.drop(diffScrollOffset).take(contentHeight).map {
+            formatDiffLine(it, middleWidth - 2)
+        }
+        val visibleAfter = afterLines.drop(diffScrollOffset).take(contentHeight).map {
+            formatDiffLine(it, exactRightWidth - 2)
+        }
+
+        val paddedBefore = visibleBefore + List((contentHeight - visibleBefore.size).coerceAtLeast(0)) {
+            formatDiffLine(DiffLine("", "", DiffLineType.BLANK), middleWidth - 2)
+        }
+        val paddedAfter = visibleAfter + List((contentHeight - visibleAfter.size).coerceAtLeast(0)) {
+            formatDiffLine(DiffLine("", "", DiffLineType.BLANK), exactRightWidth - 2)
+        }
+
+        val beforeTitle = if (!focusLeft) (cyan + bold)("Before (Repository)") else red("Before (Repository)")
+        val afterTitle = if (!focusLeft) (cyan + bold)("After (Local Changes)") else green("After (Local Changes)")
+
+        val middlePanel = Panel(
+            content = MordantText(paddedBefore.joinToString("\n")),
+            title = MordantText(beforeTitle),
+            borderType = BorderType.ROUNDED
+        )
+        val rightPanel = Panel(
+            content = MordantText(paddedAfter.joinToString("\n")),
+            title = MordantText(afterTitle),
+            borderType = BorderType.ROUNDED
+        )
+        return Pair(middlePanel, rightPanel)
+    }
+
+    private fun createUnifiedDiffPanel(
+        diffText: String,
+        diffScrollOffset: Int,
+        contentHeight: Int,
+        width: Int,
+        focusLeft: Boolean
+    ): Panel {
+        val visibleDiff = diffText.lines().drop(diffScrollOffset).take(contentHeight).map {
+            formatUnifiedLine(it, width - 2)
+        }
+        val paddedDiff = visibleDiff + List((contentHeight - visibleDiff.size).coerceAtLeast(0)) {
+            " ".repeat(width - 2)
+        }
+
+        val unifiedTitle = if (!focusLeft) (cyan + bold)("Diff (Unified)") else cyan("Diff (Unified)")
+        return Panel(
+            content = MordantText(paddedDiff.joinToString("\n")),
+            title = MordantText(unifiedTitle),
+            borderType = BorderType.ROUNDED
+        )
     }
 }
 

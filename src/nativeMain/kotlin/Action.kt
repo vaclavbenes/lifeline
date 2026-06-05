@@ -2,6 +2,11 @@
 
 import kotlinx.cinterop.*
 import platform.posix.*
+import interop.*
+import ui.SelectorUi
+
+
+
 
 sealed class Action {
     abstract fun execute(paths: ProjectPaths): Int
@@ -19,9 +24,9 @@ sealed class Action {
     data object Start : Action() {
         override fun execute(paths: ProjectPaths): Int {
             if (isDaemonRunning(paths.socketPath)) {
-                println("Daemon is already running.")
+                println("Watcher is already running.")
             } else {
-                Daemon(paths.watchDir).start()
+                Watcher(paths.watchDir).start()
             }
             return 0
         }
@@ -29,7 +34,7 @@ sealed class Action {
 
     data object InternalDaemon : Action() {
         override fun execute(paths: ProjectPaths): Int {
-            Daemon(paths.watchDir).runForeground()
+            Watcher(paths.watchDir).runForeground()
             return 0
         }
     }
@@ -37,11 +42,11 @@ sealed class Action {
     data object Stop : Action() {
         override fun execute(paths: ProjectPaths): Int {
             if (!isDaemonRunning(paths.socketPath)) {
-                println("Daemon is not running.")
+                println("Watcher is not running.")
                 return 1
             } else {
                 val res = sendDaemonCommand(paths.socketPath, "stop")
-                println(res ?: "Daemon stop command sent.")
+                println(res ?: "Watcher stop command sent.")
                 return 0
             }
         }
@@ -50,8 +55,8 @@ sealed class Action {
     data object Restart : Action() {
         override fun execute(paths: ProjectPaths): Int {
             stopDaemonIfRunning(paths.socketPath)
-            println("Restarting daemon watching: ${paths.watchDir}")
-            Daemon(paths.watchDir).start()
+            println("Restarting watcher watching: ${paths.watchDir}")
+            Watcher(paths.watchDir).start()
             return 0
         }
     }
@@ -117,8 +122,8 @@ sealed class Action {
     data class Commit(val message: String? = null) : Action() {
         override fun execute(paths: ProjectPaths): Int {
             if (!isDaemonRunning(paths.socketPath)) {
-                println("Daemon not running. Starting in background...")
-                Daemon(paths.watchDir).start()
+                println("Watcher not running. Starting in background...")
+                Watcher(paths.watchDir).start()
                 SystemUtils.sleep(1)
             }
             Repository(paths.repoPath).use { repo ->
@@ -135,10 +140,53 @@ sealed class Action {
         }
     }
 
+    data object Select : Action() {
+        override fun execute(paths: ProjectPaths): Int {
+            if (!isDaemonRunning(paths.socketPath)) {
+                println("Watcher not running. Starting in background...")
+                Watcher(paths.watchDir).start()
+                SystemUtils.sleep(1)
+            }
+
+            val dbCommits = try {
+                Repository(paths.repoPath).use { repo ->
+                    repo.init()
+                    repo.getCommits()
+                }
+            } catch (e: Exception) {
+                println("Error reading commits: ${e.message}")
+                return 1
+            }
+
+            if (dbCommits.isEmpty()) {
+                println("No commits found in history repository.")
+                return 0
+            }
+
+            val commits = listOf(
+                CommitInfo("latest", "Latest changes", "Working Tree", "")
+            ) + dbCommits
+
+            val selector = SelectorUi(commits, paths)
+            val selectedCommit = selector.show()
+
+            if (selectedCommit != null) {
+                if (selectedCommit.hash != "latest") {
+                    system("git -C \"${paths.repoPath}\" diff ${selectedCommit.hash} HEAD")
+                } else {
+                    println("Selected latest commit. No diff with HEAD needed.")
+                }
+            }
+
+            return 0
+        }
+    }
+
+
     data class Unknown(val command: String) : Action() {
         override fun execute(paths: ProjectPaths): Int {
             println("Error: Unrecognized command '$command'")
-            println("Usage: lifeline [start|stop|restart|status|log|delete|commit] [options]")
+            println("Usage: lifeline [start|stop|restart|status|log|delete|commit|select] [options]")
             println("Options:")
             println("  delete -f, --force      Force deletion without confirmation")
             println("  commit -m, --message    Provide a custom commit message")
@@ -148,7 +196,7 @@ sealed class Action {
 
     companion object {
         fun fromArgs(args: Array<String>): Action {
-            if (args.isEmpty()) return Commit(null)
+            if (args.isEmpty()) return Select
             val command = args[0].lowercase()
             val remainingArgs = args.drop(1)
             
@@ -159,6 +207,7 @@ sealed class Action {
                 "log" -> Log
                 "status" -> Status
                 "internal-daemon" -> InternalDaemon
+                "select" -> Select
                 "delete" -> {
                     val force = remainingArgs.contains("-f") || remainingArgs.contains("--force")
                     Delete(force)

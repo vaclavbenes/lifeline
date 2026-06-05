@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.kotlinxSerialization)
+    alias(libs.plugins.kotlinCompose)
 }
 
 group = "me.user"
@@ -11,6 +12,7 @@ version = "1.0.0"
 
 repositories {
     mavenCentral()
+    google()
 }
 
 kotlin {
@@ -22,8 +24,6 @@ kotlin {
                 val libgit2 by creating {
                     definitionFile.set(project.file("src/nativeInterop/cinterop/libgit2.def"))
                     packageName("libgit2")
-
-
                 }
             }
         }
@@ -40,6 +40,8 @@ kotlin {
             dependencies {
                 implementation(libs.kotlinxSerializationJson)
                 implementation(libs.kotlinxCoroutinesCore)
+                implementation(libs.mosaicRuntime)
+                implementation(libs.mordant)
             }
         }
     }

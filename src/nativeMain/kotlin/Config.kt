@@ -1,5 +1,7 @@
 @file:OptIn(ExperimentalForeignApi::class)
 
+package interop
+
 import kotlinx.cinterop.*
 import platform.posix.getenv
 

@@ -2,6 +2,7 @@
 
 import kotlinx.cinterop.*
 import platform.posix.exit
+import interop.*
 
 fun main(args: Array<String>) {
     val currentDir = SystemUtils.getCurrentWorkingDirectory()

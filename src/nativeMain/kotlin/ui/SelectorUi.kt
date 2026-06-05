@@ -13,6 +13,7 @@ import com.jakewharton.mosaic.ui.Text
 import interop.CommitInfo
 import interop.ProjectPaths
 import interop.SystemUtils
+import interop.config
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -50,7 +51,8 @@ class SelectorUi(
                     diffScrollOffset = 0
                     if (activeCommit != null) {
                         if (activeCommit.hash == "latest") {
-                            currentDiffText = "No changes in diff because it doesn't make sense to make diff with same commit."
+                            currentDiffText =
+                                "No changes in diff."
                         } else {
                             val diff = withContext(Dispatchers.Default) {
                                 SystemUtils.runCommandAndCaptureOutput("git -C \"${paths.repoPath}\" show --color=always ${activeCommit.hash}")
@@ -70,18 +72,33 @@ class SelectorUi(
                 val useSideBySide = cols >= 100
                 val usableHeight = (rows - 3).coerceAtLeast(5)
 
-                val leftWidth = 45
+                val maxContentLength = commits.maxOfOrNull { commit ->
+                    val shortHash = commit.hash.take(7)
+                    val messageLine = commit.message.substringBefore('\n')
+                    val authorInfo = commit.authorName
+                    val content = config.leftPanelFormat
+                        .replace("{hash}", shortHash)
+                        .replace("{message}", messageLine)
+                        .replace("{author}", authorInfo)
+                    content.length
+                } ?: 20
+
+                val leftWidth = (maxContentLength + 5).coerceIn(12, 50)
                 val rightWidth = cols - leftWidth - 6
 
                 val listHeight = if (useSideBySide) usableHeight else 5
-                val diffPaneHeight = if (useSideBySide) usableHeight else (usableHeight - listHeight - 2).coerceAtLeast(5)
+                val diffPaneHeight =
+                    if (useSideBySide) usableHeight else (usableHeight - listHeight - 2).coerceAtLeast(5)
 
                 val maxScrollOffset = (diffLines.size - diffPaneHeight).coerceAtLeast(0)
                 if (diffScrollOffset > maxScrollOffset) {
                     diffScrollOffset = maxScrollOffset
                 }
 
-                val listStart = (activeIndex - listHeight / 2).coerceAtLeast(0).coerceAtMost((commits.size - listHeight).coerceAtLeast(0))
+                val listStart = (activeIndex - listHeight / 2)
+                    .coerceAtLeast(0)
+                    .coerceAtMost(maximumValue = (commits.size - listHeight).coerceAtLeast(0))
+
                 val visibleCommitsIndices = listStart until (listStart + listHeight).coerceAtMost(commits.size)
 
                 fun formatLeftLine(index: Int, commit: CommitInfo, isSelected: Boolean): String {
@@ -100,7 +117,11 @@ class SelectorUi(
                     val messageLine = commit.message.substringBefore('\n')
                     val authorInfo = commit.authorName
 
-                    val content = "$shortHash - $messageLine ($authorInfo)"
+                    val content = config.leftPanelFormat
+                        .replace("{hash}", shortHash)
+                        .replace("{message}", messageLine)
+                        .replace("{author}", authorInfo)
+
                     return if (useSideBySide) {
                         val maxContentLen = leftWidth - 5
                         val truncatedContent = if (content.length > maxContentLen) {
@@ -141,7 +162,8 @@ class SelectorUi(
                         )
                     }
                 ) {
-                    val focusInfo = if (focusLeft) "${(cyan + bold)("[Commits]")} | Diff" else "Commits | ${(cyan + bold)("[Diff]")}"
+                    val focusInfo =
+                        if (focusLeft) "${(cyan + bold)("[Commits]")} | Diff" else "Commits | ${(cyan + bold)("[Diff]")}"
                     val headerText = bold("Browse ($focusInfo) | UP/DOWN: move | ENTER: select | ESC: exit")
                     Text(SystemUtils.truncateAnsiString(headerText, (cols - 2).coerceAtLeast(10)))
 
@@ -156,7 +178,8 @@ class SelectorUi(
                             } else {
                                 " ".repeat(leftWidth)
                             }
-                            val rawRightLine = (visibleDiffLines.getOrNull(i) ?: "").replace("\t", "    ").replace("\r", "")
+                            val rawRightLine =
+                                (visibleDiffLines.getOrNull(i) ?: "").replace("\t", "    ").replace("\r", "")
                             val rightLine = SystemUtils.truncateAnsiString(rawRightLine, rightWidth)
                             val separator = if (focusLeft) " ${cyan("┃")} " else " ${magenta("┃")} "
                             Text(leftLine + separator + rightLine)
@@ -228,6 +251,7 @@ fun handleKeyEvent(
             }
             true
         }
+
         "ArrowDown" -> {
             if (currentFocusLeft) {
                 if (currentActiveIndex < commitsSize - 1) setActiveIndex(currentActiveIndex + 1)
@@ -236,41 +260,52 @@ fun handleKeyEvent(
             }
             true
         }
+
         "ArrowRight" -> {
             setFocusLeft(false)
             true
         }
+
         "ArrowLeft" -> {
             setFocusLeft(true)
             true
         }
+
         "w", "W" -> {
             if (currentDiffScrollOffset > 0) setDiffScrollOffset(currentDiffScrollOffset - 1)
             true
         }
+
         "s", "S" -> {
             if (currentDiffScrollOffset < maxScrollOffset) setDiffScrollOffset(currentDiffScrollOffset + 1)
             true
         }
+
         "PageUp" -> {
             setDiffScrollOffset((currentDiffScrollOffset - diffPaneHeight).coerceAtLeast(0))
             true
         }
+
         "PageDown" -> {
-            setDiffScrollOffset((currentDiffScrollOffset + diffPaneHeight).coerceAtLeast(0).coerceAtMost(maxScrollOffset))
+            setDiffScrollOffset(
+                (currentDiffScrollOffset + diffPaneHeight).coerceAtLeast(0).coerceAtMost(maxScrollOffset)
+            )
             true
         }
+
         "Enter" -> {
             setSelectedIndex(currentActiveIndex)
             setConfirmed(true)
             setShouldExit(true)
             true
         }
+
         "Escape", "Esc", "q", "Q" -> {
             setCancelled(true)
             setShouldExit(true)
             true
         }
+
         else -> false
     }
 }

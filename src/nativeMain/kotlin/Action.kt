@@ -1,11 +1,15 @@
 @file:OptIn(ExperimentalForeignApi::class)
 
-import kotlinx.cinterop.*
-import platform.posix.*
 import interop.*
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.toKString
+import kotlinx.cinterop.usePinned
+import platform.posix.fclose
+import platform.posix.fgets
+import platform.posix.fopen
+import platform.posix.system
 import ui.SelectorUi
-
-
 
 
 sealed class Action {

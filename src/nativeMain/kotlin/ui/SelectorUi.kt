@@ -90,7 +90,7 @@ class SelectorUi(
                     content.length
                 } ?: 20
 
-                val leftWidth = (maxContentLength + 5).coerceIn(12, 50)
+                val leftWidth = (maxContentLength + 5).coerceIn(22, (cols / 3).coerceAtLeast(22))
                 val rightWidth = cols - leftWidth
 
                 // Formatting revision list items
@@ -116,7 +116,7 @@ class SelectorUi(
                         .replace("{author}", authorInfo)
 
                     val targetPadding = if (useSideBySide) leftWidth - 2 else cols - 2
-                    val maxContentLen = targetPadding - 5
+                    val maxContentLen = targetPadding - 3
                     val truncatedContent = if (content.length > maxContentLen) {
                         content.take(maxContentLen - 3) + "..."
                     } else {

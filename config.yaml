@@ -1,0 +1,5 @@
+client_timeout_sec: 2
+daemon_timeout_sec: 1
+exclude_dir_names: [ .git, .gradle, .idea, .kotlin, build ]
+left_panel_format: "{hash}"
+side_by_side_diff: false

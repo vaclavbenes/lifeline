@@ -137,7 +137,7 @@ object SystemUtils {
 
     fun padAnsiString(str: String, width: Int): String {
         val len = getVisibleLength(str)
-        return if (len >= width) {
+        return if (len > width) {
             truncateAnsiString(str, width - 3) + "..."
         } else {
             str + " ".repeat(width - len)
